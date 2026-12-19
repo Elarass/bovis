@@ -16,6 +16,9 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: '20'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - run: npm install
       - name: Recréer la plateforme Android proprement
         run: |
@@ -31,13 +34,82 @@ jobs:
               s=s.replace('<uses-permission android:name="android.permission.INTERNET" />','<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n    <uses-feature android:name="android.hardware.camera.front" android:required="false" />')
               open(p,'w',encoding='utf-8').write(s)
           PYEOF
-      - name: Installer l'icône de l'application
+      - name: Dessiner et installer l'icône de l'application
         run: |
-          if [ -d icons/res ]; then SRC=icons/res
-          elif [ -d res ]; then SRC=res
-          elif [ -d icons/mipmap-xxxhdpi ]; then SRC=icons
-          else echo "Dossier d'icônes introuvable"; ls -R . | head -50; exit 1; fi
-          cp -r "$SRC"/. android/app/src/main/res/
+          pip install pillow
+          python3 - <<'PYEOF'
+          import math, os
+          from PIL import Image, ImageDraw
+          
+          COLORS = ['#e8001c', '#ff9a00', '#f4e800', '#1c931c', '#5b5bf2', '#e600e6']
+          BLACK = (0, 0, 0, 255)
+          SS = 2
+          M = 1024
+          OUT = 'android/app/src/main/res'
+          
+          def hex2rgb(h):
+              return tuple(int(h[i:i+2], 16) for i in (1, 3, 5)) + (255,)
+          
+          def draw_dial(img, cx, cy, R, hole_transparent):
+              d = ImageDraw.Draw(img)
+              n = len(COLORS)
+              box = [cx - R, cy - R, cx + R, cy + R]
+              for i, c in enumerate(COLORS):
+                  a0 = 180 + i * 180 / n
+                  d.pieslice(box, a0, a0 + 180 / n, fill=hex2rgb(c))
+              gap = max(3, int(R * 0.025))
+              sep = (0, 0, 0, 0 if hole_transparent else 255)
+              for i in range(1, n):
+                  a = math.radians(180 + i * 180 / n)
+                  d.line([(cx, cy), (cx + math.cos(a) * R, cy + math.sin(a) * R)], fill=sep, width=gap)
+              r0 = R * 0.26
+              d.ellipse([cx - r0, cy - r0, cx + r0, cy + r0], fill=sep)
+              ang = math.radians(300)
+              ex, ey = cx + math.cos(ang) * R * 0.97, cy + math.sin(ang) * R * 0.97
+              sx, sy = cx - math.cos(ang) * R * 0.04, cy - math.sin(ang) * R * 0.04
+              w = max(6, int(R * 0.075))
+              d.line([(sx, sy), (ex, ey)], fill=(0, 0, 0, 255), width=w + int(R * 0.05))
+              d.line([(sx, sy), (ex, ey)], fill=(255, 255, 255, 255), width=w)
+              hub = R * 0.085
+              d.ellipse([cx - hub - R * 0.02, cy - hub - R * 0.02, cx + hub + R * 0.02, cy + hub + R * 0.02], fill=(0, 0, 0, 255))
+              d.ellipse([cx - hub, cy - hub, cx + hub, cy + hub], fill=(255, 255, 255, 255))
+          
+          def make_foreground():
+              big = Image.new('RGBA', (M * SS, M * SS), (0, 0, 0, 0))
+              R = 325 * SS
+              draw_dial(big, M * SS / 2, M * SS / 2 + R * 0.25, R, True)
+              return big.resize((M, M), Image.LANCZOS)
+          
+          def make_square():
+              big = Image.new('RGBA', (M * SS, M * SS), (0, 0, 0, 0))
+              ImageDraw.Draw(big).rounded_rectangle([0, 0, M * SS - 1, M * SS - 1], radius=int(M * SS * 0.22), fill=BLACK)
+              R = 420 * SS
+              draw_dial(big, M * SS / 2, M * SS / 2 + R * 0.4, R, False)
+              return big.resize((M, M), Image.LANCZOS)
+          
+          def make_round():
+              big = Image.new('RGBA', (M * SS, M * SS), (0, 0, 0, 0))
+              ImageDraw.Draw(big).ellipse([0, 0, M * SS - 1, M * SS - 1], fill=BLACK)
+              R = 390 * SS
+              draw_dial(big, M * SS / 2, M * SS / 2 + R * 0.4, R, False)
+              return big.resize((M, M), Image.LANCZOS)
+          
+          dens = {'mdpi': (48, 108), 'hdpi': (72, 162), 'xhdpi': (96, 216), 'xxhdpi': (144, 324), 'xxxhdpi': (192, 432)}
+          fg, sq, rd = make_foreground(), make_square(), make_round()
+          for name, (lp, fp) in dens.items():
+              dd = os.path.join(OUT, 'mipmap-' + name)
+              os.makedirs(dd, exist_ok=True)
+              sq.resize((lp, lp), Image.LANCZOS).save(os.path.join(dd, 'ic_launcher.png'))
+              rd.resize((lp, lp), Image.LANCZOS).save(os.path.join(dd, 'ic_launcher_round.png'))
+              fg.resize((fp, fp), Image.LANCZOS).save(os.path.join(dd, 'ic_launcher_foreground.png'))
+          os.makedirs(os.path.join(OUT, 'values'), exist_ok=True)
+          with open(os.path.join(OUT, 'values', 'ic_launcher_background.xml'), 'w', encoding='utf-8') as f:
+              f.write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#000000</color>\n</resources>\n')
+          print('Icones generees dans', OUT)
+          PYEOF
+          echo "--- Icône installée :"
+          ls -l android/app/src/main/res/mipmap-xxxhdpi/
+          sha256sum android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
       - name: Accepter les licences Android
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
       - run: chmod +x android/gradlew
