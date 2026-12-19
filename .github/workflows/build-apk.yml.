@@ -2,6 +2,8 @@ name: Build APK
 on:
   push:
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -29,6 +31,8 @@ jobs:
               s=s.replace('<uses-permission android:name="android.permission.INTERNET" />','<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n    <uses-feature android:name="android.hardware.camera.front" android:required="false" />')
               open(p,'w',encoding='utf-8').write(s)
           PYEOF
+      - name: Installer l'icône de l'application
+        run: cp -r icons/res/. android/app/src/main/res/
       - name: Accepter les licences Android
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
       - run: chmod +x android/gradlew
@@ -37,3 +41,9 @@ jobs:
         with:
           name: bovis-metre-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+      - name: Publier l'APK dans une Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk bovis-metre.apk
+          gh release create "v${{ github.run_number }}" bovis-metre.apk --title "Bovis-Mètre v${{ github.run_number }}" --notes "APK de test"
