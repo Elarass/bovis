@@ -104,7 +104,7 @@
   // ---- État ----
   let v = 0, vel = 0, target = 0, frozen = false, frozenValue = 0;
   let camOK = false, started = false, stream = null, status = 'PARODIE · AUCUNE VALEUR SCIENTIFIQUE';
-  let ref = 0, sdRef = 0, lastM = 0, lastSd = 0, covS = 0, lastSample = 0;
+  let ref = 0, sdRef = 0, lastM = 0, lastSd = 0, covS = 0, lastSample = 0, lowSince = 0;
   let manual = 0; // repli tactile (0..1)
   let lastZone = -1, lastBuzz = 0;
 
@@ -122,7 +122,7 @@
       });
       video.srcObject = stream;
       await video.play();
-      camOK = true; ref = 0; sdRef = 0; covS = 0;
+      camOK = true; ref = 0; sdRef = 0; covS = 0; lowSince = 0;
       status = 'CAPTEUR ACTIF · COUVRE LA CAMÉRA';
     } catch (e) {
       noCamera('CAMÉRA REFUSÉE · GLISSE LE DOIGT');
@@ -146,16 +146,28 @@
     }
     const m = sum / n, sd = Math.sqrt(Math.max(0, sum2 / n - m * m));
     lastM = m; lastSd = sd;
-    ref = Math.max(m, ref * 0.9995, 25);
-    sdRef = Math.max(sd, sdRef * 0.9995);
+    ref = Math.max(m, ref * 0.9985, 25);
+    sdRef = Math.max(sd, sdRef * 0.9985);
     const c1 = 1 - m / ref;                       // baisse de luminosité
     const c2 = sdRef > 6 ? 1 - sd / sdRef : 0;    // image devenue uniforme (doigt)
-    const raw = clamp(Math.max(c1, c2 * 0.85), 0, 1);
-    covS += (raw - covS) * 0.4;
+    const raw = clamp(Math.max(c1, c2 * 0.6), 0, 1);
+    covS += (raw - covS) * 0.15;                  // lissage : aiguille moins nerveuse
+
+    // Retour automatique à zéro : si la valeur reste faible pendant 1 s
+    // (doigt retiré, mais exposition de la caméra encore décalée), on recalibre.
+    if (covS < 0.25) {
+      if (!lowSince) lowSince = now;
+      else if (now - lowSince > 1000 && covS > 0.02) {
+        ref = Math.max(m, 25); sdRef = sd; covS = 0; lowSince = 0;
+      }
+    } else {
+      lowSince = 0;
+    }
   }
 
   function currentNorm() {
-    let nrm = camOK ? clamp((covS - 0.05) / 0.85, 0, 1) : manual;
+    // Zone morte à 10 % (en dessous : 0) puis courbe douce
+    let nrm = camOK ? Math.pow(clamp((covS - 0.10) / 0.80, 0, 1), 1.2) : manual;
     if (invert) nrm = 1 - nrm;
     return nrm;
   }
@@ -306,7 +318,7 @@
     sample(now);
     const base = frozen ? frozenValue : currentNorm() * MAX;
     target = clamp(base + Math.sin(t * 2.1) * 90 + Math.sin(t * 5.3 + 1) * 55 + Math.sin(t * 11.7) * 20, 0, MAX);
-    vel += (60 * (target - v) - 8.5 * vel) * dt;
+    vel += (10 * (target - v) - 5.5 * vel) * dt;   // ressort plus mou : aiguille environ 2,5 fois plus lente
     v += vel * dt;
     const zi = clamp(Math.floor(Math.max(0, v) / SECTOR_W), 0, N - 1);
     if (zi !== lastZone) {
