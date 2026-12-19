@@ -16,8 +16,7 @@
     font-size:18px; line-height:1; display:flex; align-items:center; justify-content:center; padding:0; }
   .ib:active { background:#333; }
   .ib.on { border-color:#37ff8b; color:#37ff8b; }
-  #bCam { left:max(6px, env(safe-area-inset-left)); bottom:calc(env(safe-area-inset-bottom) + 6px); }
-  #bCal { left:max(6px, env(safe-area-inset-left)); bottom:calc(env(safe-area-inset-bottom) + 50px); }
+  #bCal { left:max(6px, env(safe-area-inset-left)); bottom:calc(env(safe-area-inset-bottom) + 6px); }
   #bInv { right:max(6px, env(safe-area-inset-right)); bottom:calc(env(safe-area-inset-bottom) + 6px); }
 
   .overlay { position:fixed; inset:0; background:rgba(0,0,0,.92); display:flex; flex-direction:column; align-items:center;
@@ -35,7 +34,6 @@
 <canvas id="dial"></canvas>
 <video id="cam" playsinline muted autoplay></video>
 
-<button class="ib" id="bCam" title="Changer de caméra (arrière / avant)" aria-label="Changer de caméra">⟲</button>
 <button class="ib" id="bCal" title="Recalibrer (caméra dégagée)" aria-label="Recalibrer">◎</button>
 <button class="ib" id="bInv" title="Inverser le sens" aria-label="Inverser le sens">⇅</button>
 
@@ -94,12 +92,12 @@
   window.addEventListener('resize', resize); resize();
 
   // ---- Réglages mémorisés ----
-  let facing = 'environment', invert = false;
+  let invert = false;
   try {
-    facing = localStorage.getItem('bv_facing') || facing;
     invert = localStorage.getItem('bv_invert') === '1';
+    localStorage.removeItem('bv_facing'); // ancien réglage : la caméra de face n'est plus utilisable
   } catch (e) {}
-  const save = () => { try { localStorage.setItem('bv_facing', facing); localStorage.setItem('bv_invert', invert ? '1' : '0'); } catch (e) {} };
+  const save = () => { try { localStorage.setItem('bv_invert', invert ? '1' : '0'); } catch (e) {} };
 
   // ---- État ----
   let v = 0, vel = 0, target = 0, frozen = false, frozenValue = 0;
@@ -117,7 +115,8 @@
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { noCamera('CAMÉRA INDISPONIBLE · GLISSE LE DOIGT'); return; }
     try {
       stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: facing }, width: { ideal: 160 }, height: { ideal: 120 }, frameRate: { ideal: 30 } },
+        // Caméra arrière uniquement : "exact" interdit tout repli sur la caméra de face
+        video: { facingMode: { exact: 'environment' }, width: { ideal: 160 }, height: { ideal: 120 }, frameRate: { ideal: 30 } },
         audio: false
       });
       video.srcObject = stream;
@@ -125,7 +124,8 @@
       camOK = true; ref = 0; sdRef = 0; covS = 0; lowSince = 0;
       status = 'CAPTEUR ACTIF · COUVRE LA CAMÉRA';
     } catch (e) {
-      noCamera('CAMÉRA REFUSÉE · GLISSE LE DOIGT');
+      if (e && (e.name === 'OverconstrainedError' || e.name === 'NotFoundError')) noCamera('CAMÉRA ARRIÈRE INTROUVABLE · GLISSE LE DOIGT');
+      else noCamera('CAMÉRA REFUSÉE · GLISSE LE DOIGT');
     }
   }
   function stopCamera() {
@@ -177,9 +177,8 @@
     document.getElementById('intro').style.display = 'none';
     started = true; startCamera();
   });
-  const bCam = document.getElementById('bCam'), bCal = document.getElementById('bCal'), bInv = document.getElementById('bInv');
+  const bCal = document.getElementById('bCal'), bInv = document.getElementById('bInv');
   bInv.classList.toggle('on', invert);
-  bCam.addEventListener('click', () => { facing = facing === 'environment' ? 'user' : 'environment'; save(); if (started) startCamera(); });
   bCal.addEventListener('click', () => { if (camOK) { ref = Math.max(lastM, 25); sdRef = lastSd; covS = 0; status = 'RECALIBRÉ'; } });
   bInv.addEventListener('click', () => { invert = !invert; bInv.classList.toggle('on', invert); save(); });
 
