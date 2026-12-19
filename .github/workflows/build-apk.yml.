@@ -32,7 +32,12 @@ jobs:
               open(p,'w',encoding='utf-8').write(s)
           PYEOF
       - name: Installer l'icône de l'application
-        run: cp -r icons/res/. android/app/src/main/res/
+        run: |
+          if [ -d icons/res ]; then SRC=icons/res
+          elif [ -d res ]; then SRC=res
+          elif [ -d icons/mipmap-xxxhdpi ]; then SRC=icons
+          else echo "Dossier d'icônes introuvable"; ls -R . | head -50; exit 1; fi
+          cp -r "$SRC"/. android/app/src/main/res/
       - name: Accepter les licences Android
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
       - run: chmod +x android/gradlew
