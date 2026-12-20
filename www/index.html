@@ -17,6 +17,7 @@
   .ib:active { background:#333; }
   .ib.on { border-color:#37ff8b; color:#37ff8b; }
   #bCal { left:max(6px, env(safe-area-inset-left)); bottom:calc(env(safe-area-inset-bottom) + 6px); }
+  #bSnd { left:max(6px, env(safe-area-inset-left)); bottom:calc(env(safe-area-inset-bottom) + 50px); }
   #bInv { right:max(6px, env(safe-area-inset-right)); bottom:calc(env(safe-area-inset-bottom) + 6px); }
 
   .overlay { position:fixed; inset:0; background:rgba(0,0,0,.92); display:flex; flex-direction:column; align-items:center;
@@ -35,13 +36,14 @@
 <video id="cam" playsinline muted autoplay></video>
 
 <button class="ib" id="bCal" title="Recalibrer (caméra dégagée)" aria-label="Recalibrer">◎</button>
+<button class="ib" id="bSnd" title="Son (crépitement)" aria-label="Activer ou couper le son">♪</button>
 <button class="ib" id="bInv" title="Inverser le sens" aria-label="Inverser le sens">⇅</button>
 
 <div class="overlay" id="intro">
   <h2>BOVIS-MÈTRE</h2>
   <p>Tiens le téléphone <b>à l'horizontale</b>. Pose un doigt sur la <b>caméra arrière</b> :
      plus tu la couvres, plus l'aiguille monte dans le cadran.</p>
-  <p style="color:#8a9a90;font-size:12px">Touche le cadran pour figer l'aiguille. Parodie : aucune valeur scientifique.</p>
+  <p style="color:#8a9a90;font-size:12px">Touche le cadran pour figer l'aiguille. Le crépitement s'accélère avec l'aiguille ; le bouton ♪ le coupe. Parodie : aucune valeur scientifique.</p>
   <button id="start">ACTIVER LE CAPTEUR</button>
 </div>
 
@@ -97,7 +99,70 @@
     invert = localStorage.getItem('bv_invert') === '1';
     localStorage.removeItem('bv_facing'); // ancien réglage : la caméra de face n'est plus utilisable
   } catch (e) {}
-  const save = () => { try { localStorage.setItem('bv_invert', invert ? '1' : '0'); } catch (e) {} };
+  let muted = false;
+  try { muted = localStorage.getItem('bv_muted') === '1'; } catch (e) {}
+  const save = () => { try { localStorage.setItem('bv_invert', invert ? '1' : '0'); localStorage.setItem('bv_muted', muted ? '1' : '0'); } catch (e) {} };
+
+  // ---- Son : crépitement façon compteur Geiger ----
+  // Les clics sont générés ici même (aucun fichier audio) : une courte salve de bruit filtré.
+  let actx = null, master = null, clickBuf = null;
+  let audioErr = '';
+  function initAudio() {
+    try {
+      if (actx) { if (actx.state !== 'running') actx.resume(); return; }
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) { audioErr = 'INDISPONIBLE'; return; }
+      actx = new AC();
+      master = actx.createGain();
+      master.gain.value = muted ? 0 : 1;
+      master.connect(actx.destination);
+      const len = Math.floor(actx.sampleRate * 0.03);
+      clickBuf = actx.createBuffer(1, len, actx.sampleRate);
+      const ch = clickBuf.getChannelData(0);
+      for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.2));
+      // Salve silencieuse : débloque la sortie audio sur les WebView exigeantes
+      const s = actx.createBufferSource(); s.buffer = actx.createBuffer(1, 1, actx.sampleRate);
+      s.connect(actx.destination); s.start(0);
+      actx.resume();
+    } catch (e) { actx = null; audioErr = 'ERREUR'; }
+  }
+  // Tout toucher de l'écran relance le son s'il a été suspendu (ex. après la fenêtre d'autorisation de la caméra)
+  function unlockAudio() {
+    if (!actx) initAudio();
+    else if (actx.state !== 'running') { try { actx.resume(); } catch (e) {} }
+  }
+  ['pointerdown', 'pointerup', 'touchstart', 'touchend', 'click'].forEach(ev =>
+    window.addEventListener(ev, unlockAudio, { passive: true, capture: true }));
+
+  function playClick(delay, vol) {
+    const src = actx.createBufferSource();
+    src.buffer = clickBuf;
+    src.playbackRate.value = 0.85 + Math.random() * 0.5;
+    const f = actx.createBiquadFilter();
+    f.type = 'bandpass'; f.frequency.value = 1800 + Math.random() * 1800; f.Q.value = 0.5;
+    const g = actx.createGain(); g.gain.value = vol * 2.2;
+    src.connect(f); f.connect(g); g.connect(master);
+    src.start(actx.currentTime + delay);
+  }
+  let lastResume = 0;
+  // Cadence : ~1,5 clic/s au repos, jusqu'à ~70 clics/s en haut du cadran (tirage de Poisson)
+  function geiger(dt, val) {
+    if (!actx || muted) return;
+    if (actx.state !== 'running') {
+      const now = performance.now();
+      if (now - lastResume > 1000) { lastResume = now; try { actx.resume(); } catch (e) {} }
+      return;
+    }
+    const x = clamp(val / MAX, 0, 1);
+    let p = (1.5 + 70 * Math.pow(x, 1.6)) * dt, n = 0;
+    while (p > 0 && n < 6) { if (Math.random() < Math.min(p, 1)) n++; p -= 1; }
+    for (let i = 0; i < n; i++) playClick(Math.random() * dt, 0.5 + Math.random() * 0.5);
+  }
+  function soundState() {
+    if (muted) return 'COUPÉ';
+    if (!actx) return audioErr || 'EN ATTENTE';
+    return actx.state === 'running' ? 'ACTIF' : 'BLOQUÉ · TOUCHE L\'ÉCRAN';
+  }
 
   // ---- État ----
   let v = 0, vel = 0, target = 0, frozen = false, frozenValue = 0;
@@ -175,10 +240,19 @@
   // ---- Interactions ----
   document.getElementById('start').addEventListener('click', () => {
     document.getElementById('intro').style.display = 'none';
-    started = true; startCamera();
+    started = true; initAudio(); startCamera();
   });
-  const bCal = document.getElementById('bCal'), bInv = document.getElementById('bInv');
+  const bCal = document.getElementById('bCal'), bInv = document.getElementById('bInv'), bSnd = document.getElementById('bSnd');
   bInv.classList.toggle('on', invert);
+  const showSnd = () => { bSnd.classList.toggle('on', !muted); bSnd.textContent = muted ? '🔇' : '♪'; };
+  showSnd();
+  bSnd.addEventListener('click', () => {
+    muted = !muted; showSnd(); save();
+    initAudio();
+    if (master) master.gain.value = muted ? 0 : 1;
+    // Bip de test : quelques clics immédiats pour vérifier que le son sort
+    if (!muted && actx && clickBuf) { for (let i = 0; i < 6; i++) playClick(i * 0.07, 1); }
+  });
   bCal.addEventListener('click', () => { if (camOK) { ref = Math.max(lastM, 25); sdRef = lastSd; covS = 0; status = 'RECALIBRÉ'; } });
   bInv.addEventListener('click', () => { invert = !invert; bInv.classList.toggle('on', invert); save(); });
 
@@ -192,7 +266,7 @@
   window.addEventListener('pointerup', () => { pressing = false; });
 
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) stopCamera(); else if (started) startCamera();
+    if (document.hidden) stopCamera(); else if (started) { startCamera(); initAudio(); }
   });
 
   // ---- Utilitaires de dessin ----
@@ -292,6 +366,8 @@
     ctx.fillText('EN UNITÉ BOVIS', m, 35);
     ctx.fillStyle = camOK ? '#37ff8b' : '#8a9a90'; ctx.font = '10px "Segoe UI", Roboto, Arial, sans-serif';
     ctx.fillText(frozen ? 'FIGÉ · TOUCHE POUR RELÂCHER' : status, m, 50);
+    ctx.fillStyle = soundState() === 'ACTIF' ? '#37ff8b' : '#ffb340';
+    ctx.fillText('SON : ' + soundState(), m, 63);
 
     // Valeur + zone (haut droite)
     const rx = W - Math.max(12, env_left());
@@ -319,6 +395,7 @@
     target = clamp(base + Math.sin(t * 2.1) * 90 + Math.sin(t * 5.3 + 1) * 55 + Math.sin(t * 11.7) * 20, 0, MAX);
     vel += (10 * (target - v) - 5.5 * vel) * dt;   // ressort plus mou : aiguille environ 2,5 fois plus lente
     v += vel * dt;
+    geiger(dt, Math.max(0, v));
     const zi = clamp(Math.floor(Math.max(0, v) / SECTOR_W), 0, N - 1);
     if (zi !== lastZone) {
       if (lastZone >= 0 && navigator.vibrate && now - lastBuzz > 120) { navigator.vibrate(8); lastBuzz = now; }
