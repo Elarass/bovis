@@ -114,12 +114,14 @@
       if (!AC) { audioErr = 'INDISPONIBLE'; return; }
       actx = new AC();
       master = actx.createGain();
-      master.gain.value = muted ? 0 : 1;
+      master.gain.value = muted ? 0 : 0.7;
       master.connect(actx.destination);
       const len = Math.floor(actx.sampleRate * 0.03);
       clickBuf = actx.createBuffer(1, len, actx.sampleRate);
       const ch = clickBuf.getChannelData(0);
-      for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.2));
+      // Attaque adoucie (rampe sur ~0,5 ms) puis décroissance rapide : un "tic" moins sec
+      const att = Math.floor(actx.sampleRate * 0.0005);
+      for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.2)) * Math.min(1, (i + 1) / att);
       // Salve silencieuse : débloque la sortie audio sur les WebView exigeantes
       const s = actx.createBufferSource(); s.buffer = actx.createBuffer(1, 1, actx.sampleRate);
       s.connect(actx.destination); s.start(0);
@@ -139,8 +141,8 @@
     src.buffer = clickBuf;
     src.playbackRate.value = 0.85 + Math.random() * 0.5;
     const f = actx.createBiquadFilter();
-    f.type = 'bandpass'; f.frequency.value = 1800 + Math.random() * 1800; f.Q.value = 0.5;
-    const g = actx.createGain(); g.gain.value = vol * 2.2;
+    f.type = 'bandpass'; f.frequency.value = 900 + Math.random() * 1100; f.Q.value = 0.7;
+    const g = actx.createGain(); g.gain.value = vol * 1.0;
     src.connect(f); f.connect(g); g.connect(master);
     src.start(actx.currentTime + delay);
   }
@@ -249,7 +251,7 @@
   bSnd.addEventListener('click', () => {
     muted = !muted; showSnd(); save();
     initAudio();
-    if (master) master.gain.value = muted ? 0 : 1;
+    if (master) master.gain.value = muted ? 0 : 0.7;
     // Bip de test : quelques clics immédiats pour vérifier que le son sort
     if (!muted && actx && clickBuf) { for (let i = 0; i < 6; i++) playClick(i * 0.07, 1); }
   });
