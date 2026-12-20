@@ -106,38 +106,62 @@
   // ---- Son : crépitement façon compteur Geiger ----
   // Les clics sont générés ici même (aucun fichier audio) : une courte salve de bruit filtré.
   let actx = null, master = null, clickBuf = null;
+  let audioErr = '';
   function initAudio() {
     try {
-      if (actx) { if (actx.state === 'suspended') actx.resume(); return; }
+      if (actx) { if (actx.state !== 'running') actx.resume(); return; }
       const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return;
+      if (!AC) { audioErr = 'INDISPONIBLE'; return; }
       actx = new AC();
       master = actx.createGain();
-      master.gain.value = muted ? 0 : 0.8;
+      master.gain.value = muted ? 0 : 1;
       master.connect(actx.destination);
       const len = Math.floor(actx.sampleRate * 0.03);
       clickBuf = actx.createBuffer(1, len, actx.sampleRate);
       const ch = clickBuf.getChannelData(0);
-      for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.12));
-    } catch (e) { actx = null; }
+      for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.2));
+      // Salve silencieuse : débloque la sortie audio sur les WebView exigeantes
+      const s = actx.createBufferSource(); s.buffer = actx.createBuffer(1, 1, actx.sampleRate);
+      s.connect(actx.destination); s.start(0);
+      actx.resume();
+    } catch (e) { actx = null; audioErr = 'ERREUR'; }
   }
+  // Tout toucher de l'écran relance le son s'il a été suspendu (ex. après la fenêtre d'autorisation de la caméra)
+  function unlockAudio() {
+    if (!actx) initAudio();
+    else if (actx.state !== 'running') { try { actx.resume(); } catch (e) {} }
+  }
+  ['pointerdown', 'pointerup', 'touchstart', 'touchend', 'click'].forEach(ev =>
+    window.addEventListener(ev, unlockAudio, { passive: true, capture: true }));
+
   function playClick(delay, vol) {
     const src = actx.createBufferSource();
     src.buffer = clickBuf;
     src.playbackRate.value = 0.85 + Math.random() * 0.5;
     const f = actx.createBiquadFilter();
-    f.type = 'bandpass'; f.frequency.value = 2200 + Math.random() * 1800; f.Q.value = 0.8;
-    const g = actx.createGain(); g.gain.value = vol;
+    f.type = 'bandpass'; f.frequency.value = 1800 + Math.random() * 1800; f.Q.value = 0.5;
+    const g = actx.createGain(); g.gain.value = vol * 2.2;
     src.connect(f); f.connect(g); g.connect(master);
     src.start(actx.currentTime + delay);
   }
+  let lastResume = 0;
   // Cadence : ~1,5 clic/s au repos, jusqu'à ~70 clics/s en haut du cadran (tirage de Poisson)
   function geiger(dt, val) {
-    if (!actx || muted || actx.state !== 'running') return;
+    if (!actx || muted) return;
+    if (actx.state !== 'running') {
+      const now = performance.now();
+      if (now - lastResume > 1000) { lastResume = now; try { actx.resume(); } catch (e) {} }
+      return;
+    }
     const x = clamp(val / MAX, 0, 1);
     let p = (1.5 + 70 * Math.pow(x, 1.6)) * dt, n = 0;
     while (p > 0 && n < 6) { if (Math.random() < Math.min(p, 1)) n++; p -= 1; }
-    for (let i = 0; i < n; i++) playClick(Math.random() * dt, 0.45 + Math.random() * 0.55);
+    for (let i = 0; i < n; i++) playClick(Math.random() * dt, 0.5 + Math.random() * 0.5);
+  }
+  function soundState() {
+    if (muted) return 'COUPÉ';
+    if (!actx) return audioErr || 'EN ATTENTE';
+    return actx.state === 'running' ? 'ACTIF' : 'BLOQUÉ · TOUCHE L\'ÉCRAN';
   }
 
   // ---- État ----
@@ -225,7 +249,9 @@
   bSnd.addEventListener('click', () => {
     muted = !muted; showSnd(); save();
     initAudio();
-    if (master) master.gain.value = muted ? 0 : 0.8;
+    if (master) master.gain.value = muted ? 0 : 1;
+    // Bip de test : quelques clics immédiats pour vérifier que le son sort
+    if (!muted && actx && clickBuf) { for (let i = 0; i < 6; i++) playClick(i * 0.07, 1); }
   });
   bCal.addEventListener('click', () => { if (camOK) { ref = Math.max(lastM, 25); sdRef = lastSd; covS = 0; status = 'RECALIBRÉ'; } });
   bInv.addEventListener('click', () => { invert = !invert; bInv.classList.toggle('on', invert); save(); });
@@ -340,6 +366,8 @@
     ctx.fillText('EN UNITÉ BOVIS', m, 35);
     ctx.fillStyle = camOK ? '#37ff8b' : '#8a9a90'; ctx.font = '10px "Segoe UI", Roboto, Arial, sans-serif';
     ctx.fillText(frozen ? 'FIGÉ · TOUCHE POUR RELÂCHER' : status, m, 50);
+    ctx.fillStyle = soundState() === 'ACTIF' ? '#37ff8b' : '#ffb340';
+    ctx.fillText('SON : ' + soundState(), m, 63);
 
     // Valeur + zone (haut droite)
     const rx = W - Math.max(12, env_left());
