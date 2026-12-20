@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Bovis-Mètre</title>
+<style>
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; user-select:none; -webkit-user-select:none; }
+  html, body { margin:0; height:100%; background:#000; color:#fff; overflow:hidden;
+    font-family: "Segoe UI", Roboto, Arial, sans-serif; touch-action:none; }
+  canvas { position:fixed; inset:0; width:100%; height:100%; display:block; }
+  video { position:fixed; left:0; top:0; width:2px; height:2px; opacity:0; pointer-events:none; }
+
+  .ib { position:fixed; width:38px; height:38px; border-radius:50%; border:1px solid #555; background:#111; color:#ddd;
+    font-size:18px; line-height:1; display:flex; align-items:center; justify-content:center; padding:0; }
+  .ib:active { background:#333; }
+  .ib.on { border-color:#37ff8b; color:#37ff8b; }
+  #bCal { left:max(6px, env(safe-area-inset-left)); bottom:calc(env(safe-area-inset-bottom) + 6px); }
+  #bSnd { left:max(6px, env(safe-area-inset-left)); bottom:calc(env(safe-area-inset-bottom) + 50px); }
+  #bInv { right:max(6px, env(safe-area-inset-right)); bottom:calc(env(safe-area-inset-bottom) + 6px); }
+
+  .overlay { position:fixed; inset:0; background:rgba(0,0,0,.92); display:flex; flex-direction:column; align-items:center;
+    justify-content:center; text-align:center; padding:20px; gap:14px; z-index:10; }
+  .overlay h2 { margin:0; letter-spacing:.25em; font-size:20px; color:#37ff8b; text-shadow:0 0 10px rgba(55,255,139,.6); }
+  .overlay p { margin:0; max-width:520px; font-size:14px; line-height:1.5; color:#cfd8d2; }
+  #start { padding:14px 26px; border-radius:14px; border:1px solid #37ff8b; background:#06130c; color:#37ff8b;
+    font:inherit; font-size:15px; font-weight:700; letter-spacing:.18em; box-shadow:0 0 16px rgba(55,255,139,.3); }
+  #rotate { display:none; z-index:20; font-size:18px; }
+  #rotate .ico { font-size:56px; }
+  @media (orientation: portrait) { #rotate { display:flex; } }
+</style>
+</head>
+<body>
+<canvas id="dial"></canvas>
+<video id="cam" playsinline muted autoplay></video>
+
+<button class="ib" id="bCal" title="Recalibrer (caméra dégagée)" aria-label="Recalibrer">◎</button>
+<button class="ib" id="bSnd" title="Son (crépitement)" aria-label="Activer ou couper le son">♪</button>
+<button class="ib" id="bInv" title="Inverser le sens" aria-label="Inverser le sens">⇅</button>
+
+<div class="overlay" id="intro">
+  <h2>BOVIS-MÈTRE</h2>
+  <p>Tiens le téléphone <b>à l'horizontale</b>. Pose un doigt sur la <b>caméra arrière</b> :
+     plus tu la couvres, plus l'aiguille monte dans le cadran.</p>
+  <p style="color:#8a9a90;font-size:12px">Touche le cadran pour figer l'aiguille. Le crépitement s'accélère avec l'aiguille ; le bouton ♪ le coupe. Parodie : aucune valeur scientifique.</p>
+  <button id="start">ACTIVER LE CAPTEUR</button>
+</div>
+
+<div class="overlay" id="rotate">
+  <div class="ico">↻</div>
+  <div>Tourne ton téléphone<br>à l'horizontale</div>
+</div>
+
+<script>
+(() => {
+  const MAX = 60000;
+  const SECTORS = [
+    { c:'#e8001c', n:'Pathogène et morbide',   k:'Physique' },
+    { c:'#ee3a00', n:'Lourdement pathogène',   k:'Physique' },
+    { c:'#ff7400', n:'Pathogène',              k:'Physique' },
+    { c:'#ff9a00', n:'Humain moyen',           k:'Physique' },
+    { c:'#ffc200', n:'Humain en forme',        k:'Physique' },
+    { c:'#f4e800', n:'Moyenne de la terre',    k:'Physique' },
+    { c:'#b9e600', n:'Haut lieu vibratoire',   k:'Énergétique' },
+    { c:'#6cc400', n:'Haut lieu vibratoire',   k:'Énergétique' },
+    { c:'#1c931c', n:'Thérapeute et cabinet',  k:'Énergétique' },
+    { c:'#1414a8', n:'Thérapeute et cabinet',  k:'Énergétique' },
+    { c:'#5b5bf2', n:'Thérapies énergétiques', k:'Thérapeutique' },
+    { c:'#a79bf6', n:'Thérapies énergétiques', k:'Thérapeutique' },
+    { c:'#bdb3ff', n:'Thérapies spirituelles et méditation', k:'Spirituel' },
+    { c:'#22f2f2', n:'Thérapies spirituelles et méditation', k:'Spirituel' },
+    { c:'#008f99', n:'Thérapies spirituelles et transes médiumniques', k:'Spirituel' },
+    { c:'#00706b', n:'Thérapies spirituelles et transes médiumniques', k:'Spirituel' },
+    { c:'#7d0a8f', n:'Transes chamaniques, voyages astraux', k:'Spirituel' },
+    { c:'#e600e6', n:'Voyages astraux, peut être pathogène', k:'Spirituel' },
+    { c:'#ff55d6', n:'Réservé aux maîtres, sinon pathogène', k:'Spirituel' },
+    { c:'#ff8ceb', n:'Réservé aux maîtres, sinon pathogène', k:'Spirituel' }
+  ];
+  const N = SECTORS.length, STEP = Math.PI / N, SECTOR_W = MAX / N;
+
+  const cv = document.getElementById('dial'), ctx = cv.getContext('2d');
+  const video = document.getElementById('cam');
+  const sc = document.createElement('canvas'); sc.width = 32; sc.height = 24;
+  const sctx = sc.getContext('2d', { willReadFrequently: true });
+  let W = 0, H = 0;
+
+  function resize() {
+    const dpr = window.devicePixelRatio || 1;
+    W = window.innerWidth; H = window.innerHeight;
+    cv.width = Math.max(1, W * dpr); cv.height = Math.max(1, H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener('resize', resize); resize();
+
+  // ---- Réglages mémorisés ----
+  let invert = false;
+  try {
+    invert = localStorage.getItem('bv_invert') === '1';
+    localStorage.removeItem('bv_facing'); // ancien réglage : la caméra de face n'est plus utilisable
+  } catch (e) {}
+  let muted = false;
+  try { muted = localStorage.getItem('bv_muted') === '1'; } catch (e) {}
+  const save = () => { try { localStorage.setItem('bv_invert', invert ? '1' : '0'); localStorage.setItem('bv_muted', muted ? '1' : '0'); } catch (e) {} };
+
+  // ---- Son : crépitement façon compteur Geiger ----
+  // Les clics sont générés ici même (aucun fichier audio) : une courte salve de bruit filtré.
+  let actx = null, master = null, clickBuf = null;
+  function initAudio() {
+    try {
+      if (actx) { if (actx.state === 'suspended') actx.resume(); return; }
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      actx = new AC();
+      master = actx.createGain();
+      master.gain.value = muted ? 0 : 0.8;
+      master.connect(actx.destination);
+      const len = Math.floor(actx.sampleRate * 0.03);
+      clickBuf = actx.createBuffer(1, len, actx.sampleRate);
+      const ch = clickBuf.getChannelData(0);
+      for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.12));
+    } catch (e) { actx = null; }
+  }
+  function playClick(delay, vol) {
+    const src = actx.createBufferSource();
+    src.buffer = clickBuf;
+    src.playbackRate.value = 0.85 + Math.random() * 0.5;
+    const f = actx.createBiquadFilter();
+    f.type = 'bandpass'; f.frequency.value = 2200 + Math.random() * 1800; f.Q.value = 0.8;
+    const g = actx.createGain(); g.gain.value = vol;
+    src.connect(f); f.connect(g); g.connect(master);
+    src.start(actx.currentTime + delay);
+  }
+  // Cadence : ~1,5 clic/s au repos, jusqu'à ~70 clics/s en haut du cadran (tirage de Poisson)
+  function geiger(dt, val) {
+    if (!actx || muted || actx.state !== 'running') return;
+    const x = clamp(val / MAX, 0, 1);
+    let p = (1.5 + 70 * Math.pow(x, 1.6)) * dt, n = 0;
+    while (p > 0 && n < 6) { if (Math.random() < Math.min(p, 1)) n++; p -= 1; }
+    for (let i = 0; i < n; i++) playClick(Math.random() * dt, 0.45 + Math.random() * 0.55);
+  }
+
+  // ---- État ----
+  let v = 0, vel = 0, target = 0, frozen = false, frozenValue = 0;
+  let camOK = false, started = false, stream = null, status = 'PARODIE · AUCUNE VALEUR SCIENTIFIQUE';
+  let ref = 0, sdRef = 0, lastM = 0, lastSd = 0, covS = 0, lastSample = 0, lowSince = 0;
+  let manual = 0; // repli tactile (0..1)
+  let lastZone = -1, lastBuzz = 0;
+
+  const clamp = (x, a, b) => Math.min(Math.max(x, a), b);
+  const fmt = n => Math.round(n).toLocaleString('fr-FR');
+
+  // ---- Caméra ----
+  async function startCamera() {
+    stopCamera();
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { noCamera('CAMÉRA INDISPONIBLE · GLISSE LE DOIGT'); return; }
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        // Caméra arrière uniquement : "exact" interdit tout repli sur la caméra de face
+        video: { facingMode: { exact: 'environment' }, width: { ideal: 160 }, height: { ideal: 120 }, frameRate: { ideal: 30 } },
+        audio: false
+      });
+      video.srcObject = stream;
+      await video.play();
+      camOK = true; ref = 0; sdRef = 0; covS = 0; lowSince = 0;
+      status = 'CAPTEUR ACTIF · COUVRE LA CAMÉRA';
+    } catch (e) {
+      if (e && (e.name === 'OverconstrainedError' || e.name === 'NotFoundError')) noCamera('CAMÉRA ARRIÈRE INTROUVABLE · GLISSE LE DOIGT');
+      else noCamera('CAMÉRA REFUSÉE · GLISSE LE DOIGT');
+    }
+  }
+  function stopCamera() {
+    if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+    camOK = false;
+  }
+  function noCamera(msg) { camOK = false; status = msg; }
+
+  function sample(now) {
+    if (!camOK || video.readyState < 2 || now - lastSample < 40) return;
+    lastSample = now;
+    sctx.drawImage(video, 0, 0, 32, 24);
+    const d = sctx.getImageData(0, 0, 32, 24).data;
+    let sum = 0, sum2 = 0; const n = d.length / 4;
+    for (let i = 0; i < d.length; i += 4) {
+      const y = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      sum += y; sum2 += y * y;
+    }
+    const m = sum / n, sd = Math.sqrt(Math.max(0, sum2 / n - m * m));
+    lastM = m; lastSd = sd;
+    ref = Math.max(m, ref * 0.9985, 25);
+    sdRef = Math.max(sd, sdRef * 0.9985);
+    const c1 = 1 - m / ref;                       // baisse de luminosité
+    const c2 = sdRef > 6 ? 1 - sd / sdRef : 0;    // image devenue uniforme (doigt)
+    const raw = clamp(Math.max(c1, c2 * 0.6), 0, 1);
+    covS += (raw - covS) * 0.15;                  // lissage : aiguille moins nerveuse
+
+    // Retour automatique à zéro : si la valeur reste faible pendant 1 s
+    // (doigt retiré, mais exposition de la caméra encore décalée), on recalibre.
+    if (covS < 0.25) {
+      if (!lowSince) lowSince = now;
+      else if (now - lowSince > 1000 && covS > 0.02) {
+        ref = Math.max(m, 25); sdRef = sd; covS = 0; lowSince = 0;
+      }
+    } else {
+      lowSince = 0;
+    }
+  }
+
+  function currentNorm() {
+    // Zone morte à 10 % (en dessous : 0) puis courbe douce
+    let nrm = camOK ? Math.pow(clamp((covS - 0.10) / 0.80, 0, 1), 1.2) : manual;
+    if (invert) nrm = 1 - nrm;
+    return nrm;
+  }
+
+  // ---- Interactions ----
+  document.getElementById('start').addEventListener('click', () => {
+    document.getElementById('intro').style.display = 'none';
+    started = true; initAudio(); startCamera();
+  });
+  const bCal = document.getElementById('bCal'), bInv = document.getElementById('bInv'), bSnd = document.getElementById('bSnd');
+  bInv.classList.toggle('on', invert);
+  const showSnd = () => { bSnd.classList.toggle('on', !muted); bSnd.textContent = muted ? '🔇' : '♪'; };
+  showSnd();
+  bSnd.addEventListener('click', () => {
+    muted = !muted; showSnd(); save();
+    initAudio();
+    if (master) master.gain.value = muted ? 0 : 0.8;
+  });
+  bCal.addEventListener('click', () => { if (camOK) { ref = Math.max(lastM, 25); sdRef = lastSd; covS = 0; status = 'RECALIBRÉ'; } });
+  bInv.addEventListener('click', () => { invert = !invert; bInv.classList.toggle('on', invert); save(); });
+
+  let pressing = false;
+  cv.addEventListener('pointerdown', e => {
+    pressing = true;
+    if (camOK) { frozen = !frozen; frozenValue = v; }
+    else manual = clamp(e.clientX / W, 0, 1);
+  });
+  cv.addEventListener('pointermove', e => { if (pressing && !camOK) manual = clamp(e.clientX / W, 0, 1); });
+  window.addEventListener('pointerup', () => { pressing = false; });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) stopCamera(); else if (started) { startCamera(); initAudio(); }
+  });
+
+  // ---- Utilitaires de dessin ----
+  function lum(hex) {
+    const r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16);
+    return (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  }
+  function splitLabel(s) {
+    if (s.length <= 22) return [s];
+    const w = s.split(' '); let best = null, bestMax = 1e9;
+    for (let i = 1; i < w.length; i++) {
+      const a = w.slice(0, i).join(' '), b = w.slice(i).join(' ');
+      const m = Math.max(a.length, b.length);
+      if (m < bestMax) { bestMax = m; best = [a, b]; }
+    }
+    return best || [s];
+  }
+  function wrap(text, maxW) {
+    const words = text.split(' '), lines = []; let cur = '';
+    for (const w of words) {
+      const t = cur ? cur + ' ' + w : w;
+      if (ctx.measureText(t).width > maxW && cur) { lines.push(cur); cur = w; } else cur = t;
+    }
+    if (cur) lines.push(cur);
+    return lines;
+  }
+  function radialText(cx, cy, theta, rc, txt, offset) {
+    const flip = Math.cos(theta) < -0.2;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(flip ? theta + Math.PI : theta);
+    ctx.fillText(txt, flip ? -rc : rc, offset || 0);
+    ctx.restore();
+  }
+
+  // ---- Dessin ----
+  function draw(zi) {
+    ctx.clearRect(0, 0, W, H);
+    const top = 28, bottom = 8;
+    const R = Math.max(60, Math.min(W * 0.43, H - top - bottom));
+    const cx = W / 2, cy = H - bottom, r0 = R * 0.14;
+    const fm = clamp(R * 0.03, 8, 13);
+    const sectorPath = i => {
+      const a0 = Math.PI + i * STEP, a1 = a0 + STEP;
+      ctx.beginPath(); ctx.arc(cx, cy, R, a0, a1); ctx.arc(cx, cy, r0, a1, a0, true); ctx.closePath();
+    };
+
+    // Secteurs
+    for (let i = 0; i < N; i++) {
+      sectorPath(i);
+      ctx.fillStyle = SECTORS[i].c; ctx.fill();
+      ctx.strokeStyle = '#000'; ctx.lineWidth = 1.2; ctx.stroke();
+    }
+
+    // Textes dans les secteurs
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (let i = 0; i < N; i++) {
+      const s = SECTORS[i], th = Math.PI + (i + 0.5) * STEP;
+      ctx.fillStyle = lum(s.c) > 0.55 ? '#000' : '#fff';
+      ctx.font = `700 ${fm}px "Segoe UI", Roboto, Arial, sans-serif`;
+      const lines = splitLabel(s.n);
+      lines.forEach((ln, j) => radialText(cx, cy, th, R * 0.68, ln, (j - (lines.length - 1) / 2) * fm * 1.1));
+      ctx.font = `600 ${fm * 0.9}px "Segoe UI", Roboto, Arial, sans-serif`;
+      radialText(cx, cy, th, R * 0.29, s.k, 0);
+    }
+
+    // Secteur actif
+    sectorPath(zi); ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.stroke();
+
+    // Graduations extérieures
+    ctx.font = `${clamp(R * 0.034, 9, 13)}px "Segoe UI", Roboto, Arial, sans-serif`;
+    ctx.fillStyle = '#fff';
+    for (let k = 0; k <= N; k++) {
+      const a = Math.PI + k * STEP, ca = Math.cos(a), sa = Math.sin(a);
+      ctx.textAlign = ca < -0.3 ? 'right' : ca > 0.3 ? 'left' : 'center';
+      ctx.textBaseline = sa < -0.9 ? 'bottom' : 'middle';
+      ctx.fillText(String(k * SECTOR_W), cx + ca * (R + 6), cy + sa * (R + 6));
+    }
+
+    // Aiguille
+    const a = Math.PI + clamp(v, -1200, MAX + 1200) / MAX * Math.PI;
+    const ex = cx + Math.cos(a) * R * 0.99, ey = cy + Math.sin(a) * R * 0.99;
+    const sx = cx + Math.cos(a) * r0 * 0.3, sy = cy + Math.sin(a) * r0 * 0.3;
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = Math.max(4, R * 0.016) + 3;
+    ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(ex, ey); ctx.stroke();
+    ctx.strokeStyle = '#000'; ctx.lineWidth = Math.max(4, R * 0.016);
+    ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(ex, ey); ctx.stroke();
+    ctx.fillStyle = '#111'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(cx, cy, Math.max(5, R * 0.04), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+    // Titre + statut (haut gauche)
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    const m = Math.max(12, env_left());
+    ctx.fillStyle = '#fff'; ctx.font = '700 12px "Segoe UI", Roboto, Arial, sans-serif';
+    ctx.fillText('CADRAN DU NIVEAU VIBRATOIRE', m, 20);
+    ctx.fillText('EN UNITÉ BOVIS', m, 35);
+    ctx.fillStyle = camOK ? '#37ff8b' : '#8a9a90'; ctx.font = '10px "Segoe UI", Roboto, Arial, sans-serif';
+    ctx.fillText(frozen ? 'FIGÉ · TOUCHE POUR RELÂCHER' : status, m, 50);
+
+    // Valeur + zone (haut droite)
+    const rx = W - Math.max(12, env_left());
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#fff'; ctx.font = '700 28px ui-monospace, Menlo, Consolas, monospace';
+    ctx.fillText(fmt(Math.max(0, v)), rx, 34);
+    ctx.fillStyle = '#8a9a90'; ctx.font = '11px "Segoe UI", Roboto, Arial, sans-serif';
+    ctx.fillText('UNITÉS BOVIS', rx, 49);
+    const z = SECTORS[zi];
+    ctx.fillStyle = z.c; ctx.font = '700 12px "Segoe UI", Roboto, Arial, sans-serif';
+    wrap(z.n, Math.min(170, W * 0.22)).forEach((ln, j) => ctx.fillText(ln, rx, 68 + j * 14));
+    const nl = wrap(z.n, Math.min(170, W * 0.22)).length;
+    ctx.fillStyle = '#cfd8d2'; ctx.font = '11px "Segoe UI", Roboto, Arial, sans-serif';
+    ctx.fillText(z.k, rx, 68 + nl * 14 + 2);
+  }
+  function env_left() { return 12; }
+
+  // ---- Boucle ----
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.033, (now - last) / 1000); last = now;
+    const t = now / 1000;
+    sample(now);
+    const base = frozen ? frozenValue : currentNorm() * MAX;
+    target = clamp(base + Math.sin(t * 2.1) * 90 + Math.sin(t * 5.3 + 1) * 55 + Math.sin(t * 11.7) * 20, 0, MAX);
+    vel += (10 * (target - v) - 5.5 * vel) * dt;   // ressort plus mou : aiguille environ 2,5 fois plus lente
+    v += vel * dt;
+    geiger(dt, Math.max(0, v));
+    const zi = clamp(Math.floor(Math.max(0, v) / SECTOR_W), 0, N - 1);
+    if (zi !== lastZone) {
+      if (lastZone >= 0 && navigator.vibrate && now - lastBuzz > 120) { navigator.vibrate(8); lastBuzz = now; }
+      lastZone = zi;
+    }
+    draw(zi);
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
